@@ -1,0 +1,118 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    background: #f4f1ea;
+  }
+  body {
+    @apply font-sans text-ink bg-paper antialiased;
+    margin: 0;
+  }
+  h1,
+  h2,
+  h3,
+  h4 {
+    @apply font-serif;
+  }
+  ::selection {
+    background: #cfe0db;
+  }
+  :focus-visible {
+    outline: 2px solid #2e5e5a;
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 px-4 py-2 rounded text-sm font-semibold border transition-colors disabled:opacity-50 disabled:cursor-not-allowed;
+  }
+  .btn-primary {
+    @apply bg-spruce text-white border-spruce hover:bg-spruce-dark;
+  }
+  .btn-quiet {
+    @apply bg-card text-ink border-line hover:bg-spruce-light;
+  }
+  .card {
+    @apply bg-card border border-line rounded-md;
+  }
+  .field {
+    @apply w-full bg-white border border-line rounded px-3 py-2 text-sm text-ink;
+  }
+  .label {
+    @apply block text-xs font-semibold tracking-wide uppercase text-muted mb-1;
+  }
+}
+
+@keyframes sceneIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.scene-in {
+  animation: sceneIn 0.45s ease both;
+}
+
+/* Whiteboard */
+.board {
+  container-type: inline-size;
+}
+.board-text {
+  font-family: 'Caveat', 'Segoe Print', 'Bradley Hand', 'Comic Sans MS', cursive;
+  font-size: clamp(15px, 3.1cqw, 30px);
+  line-height: 1.25;
+  font-weight: 600;
+}
+@keyframes writeIn {
+  from {
+    clip-path: inset(-6px 100% -6px 0);
+  }
+  to {
+    clip-path: inset(-6px 0 -6px 0);
+  }
+}
+.write-in {
+  display: inline-block;
+  animation: writeIn var(--d, 1.2s) linear both;
+}
+@keyframes drawCurve {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+.draw-curve {
+  stroke-dasharray: 1;
+  animation: drawCurve 2.2s ease-in-out both;
+}
+@keyframes popIn {
+  from {
+    opacity: 0;
+    transform: scale(0.3);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+.pop-in {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: popIn 0.4s 0.2s ease-out both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .write-in,
+  .draw-curve,
+  .pop-in {
+    animation: none;
+  }
+}
