@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MODEL = process.env.ANTHROPIC_MODEL || 'claude-sonnet-5-5';
 const API_KEY = process.env.ANTHROPIC_API_KEY || '';
+const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
 const PORT = Number(process.env.PORT) || 3000;
 
 class HttpError extends Error {
@@ -42,7 +43,7 @@ function shuffle(a) {
 }
 
 // ---------- Claude ----------
-async function callClaude({ system, prompt, content, images, schema, maxTokens }) {
+async function callAnthropic({ system, prompt, content, images, schema, maxTokens }) {
     if (!API_KEY) throw new HttpError(503, 'The AI key is not set up yet. Add ANTHROPIC_API_KEY to the Railway service variables.');
     const blocks = [];
     for (const im of images || []) {
@@ -81,6 +82,95 @@ async function callClaude({ system, prompt, content, images, schema, maxTokens }
         throw new HttpError(502, 'The AI request failed. Please try again.');
     }
     throw new HttpError(429, 'The AI service is busy. Please wait a moment and try again.');
+}
+
+// ---------- Gemini (free tier) ----------
+const GEMINI_MODELS = [process.env.GEMINI_MODEL, 'gemini-flash-latest', 'gemini-flash-lite-latest'].filter(Boolean);
+const GEMINI_GAP = Number(process.env.GEMINI_MIN_GAP_MS) || 4000;
+let gemQueue = Promise.resolve();
+let gemLast = 0;
+
+// Spaces requests out so the free tier's per-minute limit is not hit when a whole deck is processed.
+function gemSlot() {
+    const run = gemQueue.then(async () => {
+        const wait = gemLast + GEMINI_GAP - Date.now();
+        if (wait > 0) await sleep(wait);
+        gemLast = Date.now();
+    });
+    gemQueue = run.catch(() => undefined);
+    return run;
+}
+
+function parseJsonLoose(text) {
+    const t = text.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '').trim();
+    try {
+        return JSON.parse(t);
+    } catch {
+        const a = t.indexOf('{');
+        const b = t.lastIndexOf('}');
+        if (a >= 0 && b > a) {
+            try {
+                return JSON.parse(t.slice(a, b + 1));
+            } catch {
+                /* fall through */
+            }
+        }
+        throw new HttpError(502, 'The AI answer was cut short. Please try again.');
+    }
+}
+
+async function callGemini({ system, prompt, content, images, schema, maxTokens }) {
+    const parts = [];
+    for (const im of images || []) parts.push({ inline_data: { mime_type: im.mimeType, data: im.data } });
+    let text = content ? prompt + '\n\nMATERIAL:\n' + content : prompt;
+    if (schema) text += '\n\nReturn ONLY valid JSON that matches this JSON schema, with no commentary and no code fences:\n' + JSON.stringify(schema);
+    parts.push({ text });
+    const body = {
+        contents: [{ role: 'user', parts }],
+        generationConfig: { maxOutputTokens: Math.max(4096, (maxTokens || 2000) * 2), ...(schema ? { responseMimeType: 'application/json' } : {}) },
+    };
+    if (system) body.systemInstruction = { parts: [{ text: system }] };
+
+    for (let m = 0; m < GEMINI_MODELS.length; m++) {
+        const model = GEMINI_MODELS[m];
+        for (let attempt = 0; attempt < 4; attempt++) {
+            await gemSlot();
+            const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', 'x-goog-api-key': GEMINI_KEY },
+                body: JSON.stringify(body),
+            });
+            if (r.ok) {
+                const j = await r.json();
+                const cand = obj(arr(j.candidates)[0]);
+                const out = arr(obj(cand.content).parts).map((p) => obj(p).text || '').join('').trim();
+                if (!out) throw new HttpError(502, 'The AI returned an empty answer. Please try again.');
+                return schema ? parseJsonLoose(out) : out;
+            }
+            const errText = await r.text().catch(() => '');
+            if (r.status === 404 && m < GEMINI_MODELS.length - 1) break; // try the next model name
+            if ((r.status === 429 || r.status === 503) && attempt < 3) {
+                let wait = Math.min(30000, 5000 * 2 ** attempt);
+                const d = errText.match(/"retryDelay":\s*"(\d+(?:\.\d+)?)s"/);
+                if (d) wait = Math.min(45000, Number(d[1]) * 1000 + 500);
+                await sleep(wait);
+                continue;
+            }
+            console.error('Gemini error', r.status, errText.slice(0, 400));
+            if (r.status === 429 || r.status === 503) throw new HttpError(429, 'The free AI limit was reached for now. Wait a minute and try again, or try again tomorrow if the daily limit is used up.');
+            if (r.status === 400 && /API key/i.test(errText)) throw new HttpError(503, 'The Gemini API key is not valid. Check GEMINI_API_KEY in Railway.');
+            if (r.status === 401 || r.status === 403) throw new HttpError(503, 'The Gemini API key was refused. Check GEMINI_API_KEY in Railway.');
+            throw new HttpError(502, 'The AI request failed. Please try again.');
+        }
+    }
+    throw new HttpError(502, 'No Gemini model was available. Set GEMINI_MODEL in Railway.');
+}
+
+// Uses the free Gemini key when present, otherwise an Anthropic key.
+async function callAI(opts) {
+    if (GEMINI_KEY) return callGemini(opts);
+    if (API_KEY) return callAnthropic(opts);
+    throw new HttpError(503, 'The AI key is not set up yet. Add GEMINI_API_KEY (free) to the Railway service variables.');
 }
 
 // ---------- schemas ----------
@@ -316,7 +406,7 @@ const route = (fn) => async (req, res) => {
     }
 };
 
-app.get('/api/_healthcheck', (_req, res) => res.json({ message: 'Success', aiConfigured: Boolean(API_KEY) }));
+app.get('/api/_healthcheck', (_req, res) => res.json({ message: 'Success', aiConfigured: Boolean(GEMINI_KEY || API_KEY), provider: GEMINI_KEY ? 'gemini' : API_KEY ? 'anthropic' : 'none' }));
 
 app.post('/api/analyze-slide', route(async (b) => {
     const index = Number(b.index) || 0;
@@ -336,7 +426,7 @@ app.post('/api/analyze-slide', route(async (b) => {
         '(3) keyPoints: 3 to 6 short phrases a student should remember. ' +
         '(4) terms: up to 5 important terms with plain definitions. ' +
         '(5) visual: one sentence describing any image, chart or diagram, or an empty string if none.';
-    const data = await callClaude({
+    const data = await callAI({
         system: ANALYZE_SYSTEM,
         prompt,
         content: text || undefined,
@@ -355,7 +445,7 @@ app.post('/api/whiteboard', route(async (b) => {
     const mimeType = typeof b.mimeType === 'string' && b.mimeType ? b.mimeType : 'image/jpeg';
     if (!text && !imageData) return { board: { steps: [] } };
     const prompt = 'This is slide ' + (index + 1) + ' of ' + total + ' from the deck "' + str(b.deckTitle, 200) + '". Produce ' + BOARD_PROMPT;
-    const data = await callClaude({
+    const data = await callAI({
         system: ANALYZE_SYSTEM,
         prompt,
         content: text || undefined,
@@ -369,7 +459,7 @@ app.post('/api/whiteboard', route(async (b) => {
 app.post('/api/overview', route(async (b) => {
     const outline = str(b.outline, 14000);
     if (!outline) throw new HttpError(400, 'outline is required');
-    const data = await callClaude({
+    const data = await callAI({
         prompt: 'Here is an outline of a slide deck from the file "' + str(b.fileName, 200) + '". Give it a clear title (max 8 words) and a 2 to 3 sentence overview telling a student what they will learn.',
         content: outline,
         schema: { type: 'object', properties: { title: S, overview: S }, required: ['title', 'overview'] },
@@ -382,7 +472,7 @@ app.post('/api/overview', route(async (b) => {
 app.post('/api/ask', route(async (b) => {
     const question = str(b.question, 800).trim();
     if (!question) throw new HttpError(400, 'question is required');
-    const answer = await callClaude({
+    const answer = await callAI({
         system: 'You are a patient tutor. Use the slide context first. If the question goes beyond the slide, answer from general knowledge and say so. 80 to 180 words, plain text, no markdown.',
         prompt: 'Deck overview: ' + str(b.overview, 800) + '\n\nCurrent slide:\n' + str(b.slide, 5000) + '\n\nStudent question: ' + question,
         maxTokens: 700,
@@ -418,7 +508,7 @@ app.post('/api/research', route(async (b) => {
         ' Then give 4 to 8 key terms with definitions, 4 to 5 study questions that push deeper, and 3 to 4 suggestions for further reading described by author or type of source. ' +
         'Plain text only, no markdown. Do not invent URLs, statistics, quotes or citations; if you are unsure of something, say so.' +
         (material ? '\n\nUse this material where relevant and prefer it over your own memory:\n' + material : '');
-    const data = obj(await callClaude({
+    const data = obj(await callAI({
         system: 'You are a careful research tutor who explains topics accurately to students and is honest about uncertainty.',
         prompt,
         schema: RESEARCH_SCHEMA,
@@ -459,7 +549,7 @@ app.post('/api/quiz', route(async (b) => {
         'Mix recall, understanding and application. Cover the whole scope evenly. Never refer to slide numbers. ' +
         'explanation: 1 to 2 sentences on why the answer is right. topic: a 1 to 3 word label. ' +
         (material ? 'Base every question only on this material:\n' + material : 'Topic: ' + topic + '. Use accurate general knowledge.');
-    const data = await callClaude({
+    const data = await callAI({
         system: 'You are an expert exam writer. Questions are unambiguous, fair and have exactly one correct answer.',
         prompt,
         schema: QUIZ_SCHEMA,
@@ -501,7 +591,7 @@ app.post('/api/grade', route(async (b) => {
     const listing = items
         .map((i, n) => n + 1 + '. Question: ' + str(i.question, 600) + '\nIdeal answer: ' + str(i.modelAnswer, 600) + '\nStudent answer: ' + str(i.answer, 1200))
         .join('\n\n');
-    const data = await callClaude({
+    const data = await callAI({
         system: 'You grade short answers fairly. Give credit for correct meaning even if the wording differs.',
         prompt:
             'Grade each student answer. score must be 1 (correct), 0.5 (partly correct) or 0 (wrong or empty). feedback: one encouraging sentence saying what was right or what was missing. Return one result per item in the same order.\n\n' + listing,
@@ -529,5 +619,5 @@ app.use(express.static(dist, { maxAge: '1h', index: 'index.html' }));
 app.get('*', (_req, res) => res.sendFile(path.join(dist, 'index.html')));
 
 app.listen(PORT, '0.0.0.0', () => {
-    console.log('Studyhall listening on ' + PORT + (API_KEY ? '' : ' (ANTHROPIC_API_KEY is not set)'));
+    console.log('Studyhall listening on ' + PORT + ' (AI: ' + (GEMINI_KEY ? 'gemini' : API_KEY ? 'anthropic' : 'not configured - set GEMINI_API_KEY') + ')');
 });
