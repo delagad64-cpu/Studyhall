@@ -156,7 +156,9 @@ export default function Player({
         if (synth && !silent) {
             const u = new SpeechSynthesisUtterance(text);
             u.rate = rate;
-            const v = voices.find((x) => x.voiceURI === voiceURI);
+            let v = voices.find((x) => x.voiceURI === voiceURI);
+            // Offline: online-only voices stay silent, so use the best voice installed on this device instead.
+            if (!navigator.onLine && (!v || !v.localService)) v = voices.find((x) => x.localService) || v;
             if (v) {
                 u.voice = v;
                 u.lang = v.lang;
@@ -218,7 +220,8 @@ export default function Player({
 
     const missingBoards = scenes.filter((s) => s.status === 'done' && !s.board).length;
     const picked = voices.find((v) => v.voiceURI === voiceURI);
-    const voiceNote = !synth ? '' : picked ? 'Ghanaian tutor voice: ' + picked.name : 'Pick your voice from the list and it will be remembered as the tutor voice.';
+    const offlineVoice = typeof navigator !== 'undefined' && !navigator.onLine ? voices.find((x) => x.localService) : undefined;
+    const voiceNote = offlineVoice ? 'You are offline, so the narration uses a voice installed on this device: ' + offlineVoice.name : !synth ? '' : picked ? 'Ghanaian tutor voice: ' + picked.name : 'Pick your voice from the list and it will be remembered as the tutor voice.';
 
     const regenerate = async () => {
         setBusy(true);
