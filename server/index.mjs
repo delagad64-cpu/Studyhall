@@ -169,7 +169,7 @@ async function callGemini({ system, prompt, content, images, schema, maxTokens }
 
 // ---------- Groq (free, no card; OpenAI-compatible) ----------
 const GROQ_KEY = process.env.GROQ_API_KEY || '';
-const GROQ_MODELS = [process.env.GROQ_MODEL, 'meta-llama/llama-4-scout-17b-16e-instruct', 'qwen/qwen3.6-27b'].filter(Boolean);
+const GROQ_MODELS = [process.env.GROQ_MODEL, 'qwen/qwen3.8-27b'].filter(Boolean);
 
 async function callGroq({ system, prompt, content, images, schema, maxTokens }) {
     const parts = [];
