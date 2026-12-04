@@ -167,18 +167,73 @@ async function callGemini({ system, prompt, content, images, schema, maxTokens }
     throw new HttpError(502, 'No Gemini model was available. Set GEMINI_MODEL in Railway.');
 }
 
-// Uses the free Gemini key when present, otherwise an Anthropic key.
-async function callAI(opts) {
-    if (API_KEY) {
-        try {
-            return await callAnthropic(opts);
-        } catch (e) {
-            if (!GEMINI_KEY) throw e;
-            console.error('Anthropic failed, falling back to Gemini:', e && e.message);
+// ---------- Groq (free, no card; OpenAI-compatible) ----------
+const GROQ_KEY = process.env.GROQ_API_KEY || '';
+const GROQ_MODELS = [process.env.GROQ_MODEL, 'meta-llama/llama-4-scout-17b-16e-instruct', 'qwen/qwen3.6-27b'].filter(Boolean);
+
+async function callGroq({ system, prompt, content, images, schema, maxTokens }) {
+    const parts = [];
+    let text = content ? prompt + '\n\nMATERIAL:\n' + content : prompt;
+    if (schema) text += '\n\nReturn ONLY valid JSON that matches this JSON schema, with no commentary and no code fences:\n' + JSON.stringify(schema);
+    parts.push({ type: 'text', text });
+    for (const im of (images || []).slice(0, 3)) parts.push({ type: 'image_url', image_url: { url: 'data:' + im.mimeType + ';base64,' + im.data } });
+    const messages = [];
+    if (system) messages.push({ role: 'system', content: system });
+    messages.push({ role: 'user', content: parts });
+    let lastStatus = 0;
+    for (let m = 0; m < GROQ_MODELS.length; m++) {
+        for (let attempt = 0; attempt < 3; attempt++) {
+            const r = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', authorization: 'Bearer ' + GROQ_KEY },
+                body: JSON.stringify({ model: GROQ_MODELS[m], messages, max_tokens: Math.max(2048, maxTokens || 2000), temperature: 0.4, ...(schema ? { response_format: { type: 'json_object' } } : {}) }),
+            });
+            lastStatus = r.status;
+            if (r.ok) {
+                const j = await r.json();
+                const out = String(obj(obj(arr(j.choices)[0]).message).content || '').trim();
+                if (!out) throw new HttpError(502, 'The AI returned an empty answer. Please try again.');
+                return schema ? parseJsonLoose(out) : out;
+            }
+            const errText = await r.text().catch(() => '');
+            if (r.status === 429 && attempt < 2) {
+                const ra = Number(r.headers.get('retry-after'));
+                await sleep(Math.min(20000, (Number.isFinite(ra) && ra > 0 ? ra * 1000 : 3000 * 2 ** attempt) + 300));
+                continue;
+            }
+            console.error('Groq error', r.status, GROQ_MODELS[m], errText.slice(0, 300));
+            if (r.status === 404 || r.status === 400) break; // try the next model name
+            break;
         }
     }
-    if (GEMINI_KEY) return callGemini(opts);
-    throw new HttpError(503, 'The AI key is not set up yet. Add ANTHROPIC_API_KEY or GEMINI_API_KEY to the Railway service variables.');
+    if (lastStatus === 429) throw new HttpError(429, 'The free AI limit was reached for now. Wait a minute and try again.');
+    if (lastStatus === 401 || lastStatus === 403) throw new HttpError(503, 'The Groq API key was refused. Check GROQ_API_KEY in Railway.');
+    throw new HttpError(502, 'The AI request failed. Please try again.');
+}
+
+// Tries each configured provider in order (Claude, Groq, Gemini). A provider that just failed is skipped for a few minutes,
+// so an empty balance or a used-up free limit does not slow every request down.
+const cooldown = {};
+async function callAI(opts) {
+    const providers = [];
+    if (API_KEY) providers.push(['anthropic', callAnthropic]);
+    if (GROQ_KEY) providers.push(['groq', callGroq]);
+    if (GEMINI_KEY) providers.push(['gemini', callGemini]);
+    if (!providers.length) throw new HttpError(503, 'The AI key is not set up yet. Add GROQ_API_KEY (free), GEMINI_API_KEY or ANTHROPIC_API_KEY to the Railway service variables.');
+    const now = Date.now();
+    const ready = providers.filter(([n]) => !(cooldown[n] > now));
+    const order = ready.length ? ready : providers;
+    let last;
+    for (const [name, fn] of order) {
+        try {
+            return await fn(opts);
+        } catch (e) {
+            last = e;
+            cooldown[name] = Date.now() + 5 * 60 * 1000;
+            console.error('AI provider ' + name + ' failed, trying the next one:', e && e.message);
+        }
+    }
+    throw last;
 }
 
 // ---------- schemas ----------
@@ -414,7 +469,7 @@ const route = (fn) => async (req, res) => {
     }
 };
 
-app.get('/api/_healthcheck', (_req, res) => res.json({ message: 'Success', aiConfigured: Boolean(GEMINI_KEY || API_KEY), provider: API_KEY ? 'anthropic' : GEMINI_KEY ? 'gemini' : 'none' }));
+app.get('/api/_healthcheck', (_req, res) => res.json({ message: 'Success', aiConfigured: Boolean(GEMINI_KEY || API_KEY || GROQ_KEY), provider: [API_KEY && 'anthropic', GROQ_KEY && 'groq', GEMINI_KEY && 'gemini'].filter(Boolean).join('+') || 'none' }));
 
 app.post('/api/analyze-slide', route(async (b) => {
     const index = Number(b.index) || 0;
@@ -627,5 +682,5 @@ app.use(express.static(dist, { maxAge: '1h', index: 'index.html' }));
 app.get('*', (_req, res) => res.sendFile(path.join(dist, 'index.html')));
 
 app.listen(PORT, '0.0.0.0', () => {
-    console.log('Studyhall listening on ' + PORT + ' (AI: ' + (API_KEY ? 'anthropic' + (GEMINI_KEY ? ' (gemini backup)' : '') : GEMINI_KEY ? 'gemini' : 'not configured') + ')');
+    console.log('Studyhall listening on ' + PORT + ' (AI: ' + ([API_KEY && 'anthropic', GROQ_KEY && 'groq', GEMINI_KEY && 'gemini'].filter(Boolean).join(' > ') || 'not configured') + ')');
 });
