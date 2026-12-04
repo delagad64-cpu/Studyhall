@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Loader2, Pause, Play, SkipBack, SkipForward, Volume2, VolumeX } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Download, Loader2, Pause, Play, SkipBack, SkipForward, Volume2, VolumeX } from 'lucide-react';
 import type { Lesson, Scene } from '../types';
 import SlideStage from './SlideStage';
 import Whiteboard from './Whiteboard';
@@ -112,6 +112,11 @@ export default function Player({
     const [silent, setSilent] = useState(false);
     const [busy, setBusy] = useState(false);
     const [tab, setTab] = useState<'slide' | 'board'>('slide');
+    const stageRef = useRef<HTMLDivElement>(null);
+    const recRef = useRef<MediaRecorder | null>(null);
+    const [recording, setRecording] = useState(false);
+    const [recMsg, setRecMsg] = useState('');
+    const canRecord = typeof navigator !== 'undefined' && !!navigator.mediaDevices && 'getDisplayMedia' in navigator.mediaDevices && typeof MediaRecorder !== 'undefined';
     const [boardProg, setBoardProg] = useState<{ d: number; t: number } | null>(null);
     const scene = scenes[si];
     const beats = useMemo(() => beatsFor(scene), [scene]);
@@ -241,6 +246,78 @@ export default function Player({
         }
     };
 
+    // Lesson ends (or is paused) while recording: finish the file.
+    useEffect(() => {
+        if (recording && !playing && recRef.current && recRef.current.state === 'recording') {
+            const t = window.setTimeout(() => {
+                if (recRef.current && recRef.current.state === 'recording') recRef.current.stop();
+            }, 1200);
+            return () => window.clearTimeout(t);
+        }
+    }, [recording, playing]);
+
+    const downloadVideo = async () => {
+        setRecMsg('');
+        try {
+            const md = navigator.mediaDevices as MediaDevices & { getDisplayMedia: (c: unknown) => Promise<MediaStream> };
+            const stream = await md.getDisplayMedia({
+                video: { frameRate: 30 },
+                audio: true,
+                preferCurrentTab: true,
+                selfBrowserSurface: 'include',
+                systemAudio: 'include',
+            });
+            const vt = stream.getVideoTracks()[0];
+            try {
+                const CT = (window as unknown as { CropTarget?: { fromElement: (el: Element) => Promise<unknown> } }).CropTarget;
+                if (CT && stageRef.current && 'cropTo' in vt) {
+                    stageRef.current.scrollIntoView({ block: 'center' });
+                    await (vt as unknown as { cropTo: (t: unknown) => Promise<void> }).cropTo(await CT.fromElement(stageRef.current));
+                }
+            } catch {
+                // cropping not supported: the whole tab is recorded instead
+            }
+            const hasAudio = stream.getAudioTracks().length > 0;
+            const types = ['video/mp4;codecs=avc1,mp4a.40.2', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
+            const mime = types.find((t) => MediaRecorder.isTypeSupported(t)) || '';
+            const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 3_000_000 } : undefined);
+            const chunks: Blob[] = [];
+            rec.ondataavailable = (e) => {
+                if (e.data.size) chunks.push(e.data);
+            };
+            rec.onstop = () => {
+                stream.getTracks().forEach((t) => t.stop());
+                setRecording(false);
+                setPlaying(false);
+                recRef.current = null;
+                const type = rec.mimeType || 'video/webm';
+                const blob = new Blob(chunks, { type });
+                const a = document.createElement('a');
+                a.href = URL.createObjectURL(blob);
+                a.download = (lesson.title || 'lesson').replace(/[^\w\- ]+/g, '').trim().slice(0, 60) + (type.includes('mp4') ? '.mp4' : '.webm');
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                window.setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+                setRecMsg('Your video was saved to your Downloads folder.');
+            };
+            vt.addEventListener('ended', () => {
+                if (rec.state === 'recording') rec.stop();
+            });
+            if (!hasAudio && !silent) setRecMsg('Sound was not shared, so the video will have no narration. Next time tick "Also share tab audio".');
+            recRef.current = rec;
+            setSilent(false);
+            setSi(0);
+            setSent(0);
+            setTab('slide');
+            rec.start(1000);
+            setRecording(true);
+            window.setTimeout(() => setPlaying(true), 800);
+        } catch {
+            setRecMsg('Recording was cancelled or is not allowed in this browser. Use Chrome or Edge on a computer.');
+        }
+    };
+
     return (
         <div>
             <div className="grid lg:grid-cols-[1fr_280px] gap-6">
@@ -259,7 +336,7 @@ export default function Player({
                             </button>
                         ))}
                     </div>
-                    <div className="aspect-video bg-[#E4DFD2] border border-line rounded-md overflow-hidden p-2 md:p-4">
+                    <div ref={stageRef} className="aspect-video bg-[#E4DFD2] border border-line rounded-md overflow-hidden p-2 md:p-4">
                         <div key={'s' + scene.index} className={'scene-in w-full h-full items-center justify-center ' + (tab === 'slide' ? 'flex' : 'hidden')}>
                             <SlideStage lessonId={lesson.id} scene={scene} />
                         </div>
@@ -311,6 +388,11 @@ export default function Player({
                                 ))}
                             </select>
                         )}
+                        {canRecord && (
+                            <button className="btn btn-primary" onClick={() => (recording ? recRef.current?.stop() : downloadVideo())}>
+                                <Download size={16} /> {recording ? 'Stop and save' : 'Download video'}
+                            </button>
+                        )}
                         {synth && (
                             <button className="btn btn-quiet" aria-label={silent ? 'Turn narration on' : 'Mute narration'} onClick={() => setSilent(!silent)}>
                                 {silent ? <VolumeX size={16} /> : <Volume2 size={16} />}
@@ -318,6 +400,11 @@ export default function Player({
                         )}
                     </div>
                     {voiceNote && <p className="text-xs text-muted mt-2">{voiceNote}</p>}
+                    {canRecord && !recording && !recMsg && (
+                        <p className="text-xs text-muted mt-1">Download video: when your browser asks, choose <b>This Tab</b> and tick <b>Also share tab audio</b>. The whole lesson then plays and is saved as a video file.</p>
+                    )}
+                    {recording && <p className="text-xs font-semibold mt-1">Recording the lesson. Keep this tab open until it finishes.</p>}
+                    {recMsg && <p className="text-xs mt-1">{recMsg}</p>}
                     {!synth && <p className="text-xs text-muted mt-2">This browser cannot speak aloud, so captions advance on a timer.</p>}
 
                     {missingBoards > 0 && (
