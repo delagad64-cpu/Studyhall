@@ -45,7 +45,7 @@ export async function buildLesson(files: File[], cb: BuildCallbacks): Promise<{ 
         cb.onSceneProgress(0, slides.length);
         await pool(
             slides,
-            2,
+            3,
             async (slide, i) => {
                 try {
                     const a = await withRetry(() => analyzeScene({ index: i, total: slides.length, text: slide.text, image: slide.image, deckTitle }));

@@ -168,9 +168,16 @@ async function callGemini({ system, prompt, content, images, schema, maxTokens }
 
 // Uses the free Gemini key when present, otherwise an Anthropic key.
 async function callAI(opts) {
+    if (API_KEY) {
+        try {
+            return await callAnthropic(opts);
+        } catch (e) {
+            if (!GEMINI_KEY) throw e;
+            console.error('Anthropic failed, falling back to Gemini:', e && e.message);
+        }
+    }
     if (GEMINI_KEY) return callGemini(opts);
-    if (API_KEY) return callAnthropic(opts);
-    throw new HttpError(503, 'The AI key is not set up yet. Add GEMINI_API_KEY (free) to the Railway service variables.');
+    throw new HttpError(503, 'The AI key is not set up yet. Add ANTHROPIC_API_KEY or GEMINI_API_KEY to the Railway service variables.');
 }
 
 // ---------- schemas ----------
@@ -406,7 +413,7 @@ const route = (fn) => async (req, res) => {
     }
 };
 
-app.get('/api/_healthcheck', (_req, res) => res.json({ message: 'Success', aiConfigured: Boolean(GEMINI_KEY || API_KEY), provider: GEMINI_KEY ? 'gemini' : API_KEY ? 'anthropic' : 'none' }));
+app.get('/api/_healthcheck', (_req, res) => res.json({ message: 'Success', aiConfigured: Boolean(GEMINI_KEY || API_KEY), provider: API_KEY ? 'anthropic' : GEMINI_KEY ? 'gemini' : 'none' }));
 
 app.post('/api/analyze-slide', route(async (b) => {
     const index = Number(b.index) || 0;
@@ -619,5 +626,5 @@ app.use(express.static(dist, { maxAge: '1h', index: 'index.html' }));
 app.get('*', (_req, res) => res.sendFile(path.join(dist, 'index.html')));
 
 app.listen(PORT, '0.0.0.0', () => {
-    console.log('Studyhall listening on ' + PORT + ' (AI: ' + (GEMINI_KEY ? 'gemini' : API_KEY ? 'anthropic' : 'not configured - set GEMINI_API_KEY') + ')');
+    console.log('Studyhall listening on ' + PORT + ' (AI: ' + (API_KEY ? 'anthropic' + (GEMINI_KEY ? ' (gemini backup)' : '') : GEMINI_KEY ? 'gemini' : 'not configured') + ')');
 });
