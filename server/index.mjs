@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MODEL = process.env.ANTHROPIC_MODEL || 'claude-sonnet-5-5';
 const API_KEY = process.env.ANTHROPIC_API_KEY || '';
+const ANTHROPIC_BASE = (process.env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com').replace(/\/+$/, '').replace(/\/v1$/, '');
 const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
 const PORT = Number(process.env.PORT) || 3000;
 
@@ -57,9 +58,9 @@ async function callAnthropic({ system, prompt, content, images, schema, maxToken
         body.tool_choice = { type: 'tool', name: 'emit_result' };
     }
     for (let attempt = 0; attempt < 4; attempt++) {
-        const r = await fetch('https://api.anthropic.com/v1/messages', {
+        const r = await fetch(ANTHROPIC_BASE + '/v1/messages', {
             method: 'POST',
-            headers: { 'content-type': 'application/json', 'x-api-key': API_KEY, 'anthropic-version': '2023-06-01' },
+            headers: { 'content-type': 'application/json', 'x-api-key': API_KEY, authorization: 'Bearer ' + API_KEY, 'anthropic-version': '2023-06-01' },
             body: JSON.stringify(body),
         });
         if (r.ok) {
