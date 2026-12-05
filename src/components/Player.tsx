@@ -89,10 +89,12 @@ function AskTutor({ lesson, si, onAsk }: { lesson: Lesson; si: number; onAsk: ()
 export default function Player({
     lesson,
     onRegenerate,
+    onRegenerateAll,
     onAddBoards,
 }: {
     lesson: Lesson;
     onRegenerate: (index: number) => Promise<void>;
+    onRegenerateAll: (progress: (done: number, total: number) => void) => Promise<void>;
     onAddBoards: (progress: (done: number, total: number) => void) => Promise<void>;
 }) {
     const scenes = lesson.scenes;
@@ -117,6 +119,8 @@ export default function Player({
     const [recording, setRecording] = useState(false);
     const [recMsg, setRecMsg] = useState('');
     const canRecord = typeof navigator !== 'undefined' && !!navigator.mediaDevices && 'getDisplayMedia' in navigator.mediaDevices && typeof MediaRecorder !== 'undefined';
+    const [allProg, setAllProg] = useState<{ d: number; t: number } | null>(null);
+    const missingScenes = scenes.filter((x) => x.status !== 'done').length;
     const [boardProg, setBoardProg] = useState<{ d: number; t: number } | null>(null);
     const scene = scenes[si];
     const beats = useMemo(() => beatsFor(scene), [scene]);
@@ -234,6 +238,15 @@ export default function Player({
             await onRegenerate(si);
         } finally {
             setBusy(false);
+        }
+    };
+
+    const regenerateAll = async () => {
+        setAllProg({ d: 0, t: missingScenes });
+        try {
+            await onRegenerateAll((d, t) => setAllProg({ d, t }));
+        } finally {
+            setAllProg(null);
         }
     };
 
@@ -406,6 +419,23 @@ export default function Player({
                     {recording && <p className="text-xs font-semibold mt-1">Recording the lesson. Keep this tab open until it finishes.</p>}
                     {recMsg && <p className="text-xs mt-1">{recMsg}</p>}
                     {!synth && <p className="text-xs text-muted mt-2">This browser cannot speak aloud, so captions advance on a timer.</p>}
+
+                    {missingScenes > 0 && (
+                        <div className="card p-3 mt-3 flex flex-wrap items-center gap-3">
+                            <p className="text-sm flex-1 min-w-[200px]">
+                                {missingScenes} slide{missingScenes === 1 ? ' was' : 's were'} not written. Press the button to write all of them in one go, then add their whiteboards.
+                            </p>
+                            <button className="btn btn-primary" onClick={regenerateAll} disabled={!!allProg}>
+                                {allProg ? (
+                                    <>
+                                        <Loader2 size={15} className="animate-spin" /> Writing {allProg.d}/{allProg.t}
+                                    </>
+                                ) : (
+                                    'Regenerate all missing slides'
+                                )}
+                            </button>
+                        </div>
+                    )}
 
                     {missingBoards > 0 && (
                         <div className="card p-3 mt-3 flex flex-wrap items-center gap-3">

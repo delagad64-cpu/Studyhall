@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ClipboardCheck, Search } from 'lucide-react';
 import type { Lesson, Nav } from '../types';
 import { getLesson } from '../lib/store';
-import { regenerateScene, addBoards } from '../lib/build';
+import { regenerateScene, regenerateMissing, addBoards } from '../lib/build';
 import { errMsg } from '../lib/api';
 import Player from './Player';
 import Notes from './Notes';
@@ -45,6 +45,21 @@ export default function LessonPage({ id, go }: { id: string; go: Nav }) {
         setErr('');
         try {
             setLesson(await regenerateScene(lesson, index));
+        } catch (e) {
+            setErr(errMsg(e));
+        }
+    };
+
+    const onRegenerateAll = async (progress: (done: number, total: number) => void) => {
+        setErr('');
+        try {
+            const r = await regenerateMissing(lesson, progress);
+            setLesson(r.lesson);
+            if (r.stopped) {
+                setErr('The AI limit was reached again, so some slides are still missing. The ones that finished are saved. Try again later.');
+            } else {
+                setLesson(await addBoards(r.lesson, () => undefined));
+            }
         } catch (e) {
             setErr(errMsg(e));
         }
@@ -94,7 +109,7 @@ export default function LessonPage({ id, go }: { id: string; go: Nav }) {
                 ))}
             </div>
             {err && <p role="alert" className="text-sm text-bad mb-3">{err}</p>}
-            {tab === 'video' && <Player lesson={lesson} onRegenerate={onRegenerate} onAddBoards={onAddBoards} />}
+            {tab === 'video' && <Player lesson={lesson} onRegenerate={onRegenerate} onRegenerateAll={onRegenerateAll} onAddBoards={onAddBoards} />}
             {tab === 'notes' && <Notes lesson={lesson} />}
             {tab === 'cards' && <Flashcards lesson={lesson} />}
         </div>

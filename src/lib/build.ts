@@ -114,3 +114,36 @@ export async function regenerateScene(lesson: Lesson, index: number): Promise<Le
     await putLesson(updated);
     return updated;
 }
+
+/** Regenerates every slide that failed or was never written, in one go. Stops early if the AI limit is hit, keeping what finished. */
+export async function regenerateMissing(
+    lesson: Lesson,
+    onProgress: (done: number, total: number) => void
+): Promise<{ lesson: Lesson; stopped: boolean }> {
+    const targets = lesson.scenes.filter((s) => s.status !== 'done');
+    const scenes = lesson.scenes.slice();
+    let done = 0;
+    let stopped = false;
+    onProgress(0, targets.length);
+    await pool(
+        targets,
+        2,
+        async (s) => {
+            try {
+                const image = await getImage(lesson.id, s.index);
+                const a = await withRetry(() => analyzeScene({ index: s.index, total: lesson.scenes.length, text: s.sourceText, image, deckTitle: lesson.title }), 3);
+                scenes[s.index] = applyAnalysis(scenes[s.index], a);
+            } catch (e) {
+                const msg = errMsg(e);
+                scenes[s.index] = { ...scenes[s.index], status: 'error', error: msg };
+                if (/limit|busy|quota|balance/i.test(msg)) stopped = true;
+            }
+            done++;
+            onProgress(done, targets.length);
+        },
+        () => stopped
+    );
+    const updated = { ...lesson, scenes };
+    await putLesson(updated);
+    return { lesson: updated, stopped };
+}
