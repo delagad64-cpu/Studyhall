@@ -1,5 +1,5 @@
 // Studyhall offline support: keeps the app files and fonts so saved lessons open without internet.
-const CACHE = 'studyhall-v2';
+const CACHE = 'studyhall-v3';
 
 // Save the page and every script, style and font it uses right away, so the first visit is already offline-ready.
 async function precache() {
